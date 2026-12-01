@@ -150,6 +150,18 @@ export function LoginPage() {
               Create a free account
             </Link>
           </p>
+
+          <p className="mt-4 text-center text-[11px] text-[#64748B]">
+            By signing in, you agree to Keylenta&rsquo;s{' '}
+            <Link to="/terms" className="text-[#287D7D] hover:underline">
+              Terms of Service
+            </Link>{' '}
+            and{' '}
+            <Link to="/privacy" className="text-[#287D7D] hover:underline">
+              Privacy Policy
+            </Link>
+            .
+          </p>
         </div>
       </div>
     </AppShell>
@@ -381,6 +393,18 @@ export function SignUpPage() {
             <Link to="/login" className="font-semibold text-[#243B53] hover:underline">
               Sign in
             </Link>
+          </p>
+
+          <p className="mt-4 text-center text-[11px] text-[#64748B]">
+            By creating an account or signing up with Google, you agree to Keylenta&rsquo;s{' '}
+            <Link to="/terms" className="text-[#287D7D] hover:underline">
+              Terms of Service
+            </Link>{' '}
+            and{' '}
+            <Link to="/privacy" className="text-[#287D7D] hover:underline">
+              Privacy Policy
+            </Link>
+            .
           </p>
         </div>
       </div>

@@ -89,12 +89,18 @@ export function AppShell({
         <footer className="border-t border-[#E2E8F0] bg-white py-5 text-xs text-[#64748B]">
           <div className="mx-auto flex max-w-6xl flex-col sm:flex-row items-center justify-between gap-2 px-4 sm:px-6">
             <span>© {new Date().getFullYear()} Keylenta. Earn access. Build connections.</span>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center gap-4">
               <Link to="/announcements" className="hover:text-[#1F2937]">
                 Public Announcements
               </Link>
               <Link to="/search" className="hover:text-[#1F2937]">
                 Directory Search
+              </Link>
+              <Link to="/privacy" className="hover:text-[#1F2937]">
+                Privacy Policy
+              </Link>
+              <Link to="/terms" className="hover:text-[#1F2937]">
+                Terms of Service
               </Link>
             </div>
           </div>
@@ -259,6 +265,16 @@ export function AppShell({
               </div>
             </div>
           )}
+
+          <div className="px-2 pt-1 flex items-center gap-3 text-[11px] text-[#64748B]">
+            <Link to="/privacy" className="hover:text-[#1F2937] hover:underline">
+              Privacy Policy
+            </Link>
+            <span>·</span>
+            <Link to="/terms" className="hover:text-[#1F2937] hover:underline">
+              Terms
+            </Link>
+          </div>
         </aside>
 
         {/* Main Content Area */}

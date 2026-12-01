@@ -12,6 +12,7 @@ import { CompaniesManagementPage, PublicCompanyPage } from './pages/CompaniesPag
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
+import { PrivacyPolicyPage, TermsOfServicePage } from './pages/LegalPages';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
@@ -54,6 +55,8 @@ export function App() {
           <Route path="/search" element={<SearchPage />} />
           <Route path="/p/:slug" element={<PublicProfilePage />} />
           <Route path="/c/:slug" element={<PublicCompanyPage />} />
+          <Route path="/privacy" element={<PrivacyPolicyPage />} />
+          <Route path="/terms" element={<TermsOfServicePage />} />
 
           {/* Authenticated Routes */}
           <Route
