@@ -8,6 +8,7 @@ import {
   loginSchema,
   forgotPasswordSchema,
   resetPasswordSchema,
+  changePasswordSchema,
 } from '../../shared/validation';
 import {
   generateId,
@@ -641,5 +642,38 @@ authRoutes.post('/verify-email', requireAuth, async (c) => {
     .set({ emailVerifiedAt: now, updatedAt: now })
     .where(eq(schema.users.id, user.id));
   return c.json({ ok: true, emailVerifiedAt: now });
+});
+
+authRoutes.post('/change-password', requireAuth, async (c) => {
+  const db = c.get('db');
+  const sessionUser = c.get('user')!;
+  const body = await c.req.json().catch(() => null);
+  const parsed = changePasswordSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message || 'Invalid password change request' }, 400);
+  }
+
+  const rows = await db
+    .select({ id: schema.users.id, passwordHash: schema.users.passwordHash })
+    .from(schema.users)
+    .where(eq(schema.users.id, sessionUser.id))
+    .limit(1);
+
+  if (!rows[0]) {
+    return c.json({ error: 'Account not found.' }, 404);
+  }
+
+  const valid = await verifyPassword(parsed.data.currentPassword, rows[0].passwordHash);
+  if (!valid) {
+    return c.json({ error: 'Current password is incorrect.' }, 400);
+  }
+
+  const newHash = await hashPassword(parsed.data.newPassword);
+  await db
+    .update(schema.users)
+    .set({ passwordHash: newHash, updatedAt: Date.now() })
+    .where(eq(schema.users.id, sessionUser.id));
+
+  return c.json({ ok: true, message: 'Password updated successfully.' });
 });
 

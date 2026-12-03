@@ -267,6 +267,9 @@ export function PublicCompanyPage() {
   // Claiming / admin owner assignment
   const [claimError, setClaimError] = useState('');
   const [claimLoading, setClaimLoading] = useState(false);
+  const [showEmailClaim, setShowEmailClaim] = useState(false);
+  const [claimEmail, setClaimEmail] = useState('');
+  const [claimEmailSentMsg, setClaimEmailSentMsg] = useState('');
   const [assignOwnerEmail, setAssignOwnerEmail] = useState('');
   const [assignOwnerMsg, setAssignOwnerMsg] = useState('');
 
@@ -434,6 +437,32 @@ export function PublicCompanyPage() {
       await Promise.all([loadCompany(), refreshUser()]);
     } catch (err: any) {
       setClaimError(err.message || 'Could not claim this page.');
+    } finally {
+      setClaimLoading(false);
+    }
+  }
+
+  async function handleRequestEmailClaim(e: React.FormEvent) {
+    e.preventDefault();
+    if (!company || !claimEmail.trim()) return;
+    setClaimError('');
+    setClaimEmailSentMsg('');
+    setClaimLoading(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>(
+        `/api/companies/${company.id}/claim-request`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: claimEmail.trim() }),
+        }
+      );
+      setClaimEmailSentMsg(
+        res.message ||
+          `Activation link sent to ${claimEmail.trim()}. The link is valid for 48 hours.`
+      );
+      setClaimEmail('');
+    } catch (err: any) {
+      setClaimError(err.message || 'Could not send activation link.');
     } finally {
       setClaimLoading(false);
     }
@@ -710,14 +739,63 @@ export function PublicCompanyPage() {
                     {claimLoading ? 'Claiming...' : 'Claim this page'}
                   </button>
                 ) : (
-                  <Link
-                    to="/login"
-                    className="rounded border border-[#E2E8F0] bg-[#F7F9FB] px-3 py-1.5 text-xs font-medium text-[#243B53] hover:bg-white"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEmailClaim((v) => !v);
+                      setClaimError('');
+                    }}
+                    className="rounded bg-[#243B53] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1B2D40]"
                   >
-                    Sign in to claim
-                  </Link>
+                    Claim this page
+                  </button>
                 )}
               </div>
+
+              {!user && showEmailClaim && (
+                <div className="rounded border border-[#E2E8F0] bg-[#F7F9FB] p-3 space-y-2.5">
+                  <p className="text-xs text-[#334E68]">
+                    Enter your corporate email matching this company&apos;s domain. We&apos;ll send an
+                    activation link (valid for 48 hours) that logs you in and gives you ownership of
+                    this page.
+                  </p>
+                  <form onSubmit={handleRequestEmailClaim} className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="email"
+                      required
+                      value={claimEmail}
+                      onChange={(e) => setClaimEmail(e.target.value)}
+                      placeholder="you@company.com"
+                      className="flex-1 min-w-[210px] rounded border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      disabled={claimLoading}
+                      className="rounded bg-[#243B53] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1B2D40] disabled:opacity-50"
+                    >
+                      {claimLoading ? 'Sending...' : 'Send activation link'}
+                    </button>
+                  </form>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#526579]">
+                    <a
+                      href="/api/auth/google"
+                      className="font-medium text-[#287D7D] hover:underline"
+                    >
+                      Or continue with Google
+                    </a>
+                    <span>·</span>
+                    <Link to="/login" className="hover:underline">
+                      Already have an account? Sign in
+                    </Link>
+                  </div>
+                </div>
+              )}
+
+              {claimEmailSentMsg && (
+                <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                  {claimEmailSentMsg}
+                </div>
+              )}
 
               {claimError && (
                 <div className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">

@@ -337,3 +337,21 @@ export const toggleFollowSchema = z.object({
   targetId: z.string().min(1),
 });
 
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required'),
+  newPassword: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(128)
+    .regex(/[A-Za-z]/, 'Password must contain at least one letter')
+    .regex(/[0-9]/, 'Password must contain at least one number'),
+});
+
+export const companyClaimRequestSchema = z.object({
+  email: z.string().trim().email('Please enter a valid corporate email address').max(255),
+});
+
+export const companyClaimVerifySchema = z.object({
+  token: z.string().trim().min(10, 'Activation token is required').max(256),
+});
+

@@ -9,6 +9,7 @@ import { NetworkPage } from './pages/NetworkPage';
 import { SearchPage } from './pages/SearchPage';
 import { MyProfilePage, PublicProfilePage } from './pages/ProfilePage';
 import { CompaniesManagementPage, PublicCompanyPage } from './pages/CompaniesPage';
+import { ClaimCompanyPage } from './pages/ClaimCompanyPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
@@ -55,6 +56,7 @@ export function App() {
           <Route path="/search" element={<SearchPage />} />
           <Route path="/p/:slug" element={<PublicProfilePage />} />
           <Route path="/c/:slug" element={<PublicCompanyPage />} />
+          <Route path="/claim" element={<ClaimCompanyPage />} />
           <Route path="/privacy" element={<PrivacyPolicyPage />} />
           <Route path="/terms" element={<TermsOfServicePage />} />
 

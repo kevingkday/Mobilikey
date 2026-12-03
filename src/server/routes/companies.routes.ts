@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { and, desc, eq, or } from 'drizzle-orm';
+import { setCookie } from 'hono/cookie';
+import { and, desc, eq, gt, isNull, or } from 'drizzle-orm';
 import type { AppContext } from '../env';
 import * as schema from '../db/schema';
 import {
@@ -7,10 +8,19 @@ import {
   updateCompanySchema,
   addCompanyMemberSchema,
   createCompanyFollowSchema,
+  companyClaimRequestSchema,
+  companyClaimVerifySchema,
 } from '../../shared/validation';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, SESSION_COOKIE_NAME } from '../middleware/auth';
+import { checkRateLimit } from '../middleware/rateLimit';
 import { AccessService } from '../services/access.service';
-import { generateId, slugify } from '../services/auth.service';
+import {
+  generateId,
+  generateRandomToken,
+  hashPassword,
+  sha256Hex,
+  slugify,
+} from '../services/auth.service';
 import {
   claimCompanyPage,
   createCompanyFollow,
@@ -18,8 +28,50 @@ import {
   listCompanyFollows,
   removeCompanyFollow,
 } from '../services/company-follows.service';
+import { sendTransactionalEmail } from '../services/email.service';
+import { buildAuthenticatedUserPayload } from './auth.routes';
+import { canEmailClaimCompany } from '../../shared/domain';
 import { ACCESS_LEVELS, type AccessLevelValue } from '../../shared/constants';
 import type { CompanyMemberRole, CompanyProfile, SocialLinks } from '../../shared/types';
+
+const CLAIM_TOKEN_TTL_MS = 48 * 60 * 60 * 1000; // 48 hours
+const CLAIM_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+function generateReadablePassword(length = 16): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const all = upper + lower + digits;
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+
+  const chars: string[] = [
+    upper[bytes[0] % upper.length],
+    lower[bytes[1] % lower.length],
+    digits[bytes[2] % digits.length],
+  ];
+  for (let i = 3; i < length; i++) {
+    chars.push(all[bytes[i] % all.length]);
+  }
+  // Fisher-Yates shuffle using additional random bytes
+  const shuffleBytes = new Uint8Array(length);
+  crypto.getRandomValues(shuffleBytes);
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = shuffleBytes[i] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
+function deriveDisplayNameFromEmail(email: string): string {
+  const localPart = email.split('@')[0] || 'Member';
+  const parts = localPart
+    .split(/[._+-]+/)
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase());
+  const joined = parts.join(' ').trim();
+  return joined.length >= 2 ? joined.slice(0, 100) : 'Company Representative';
+}
 
 function parseSocialLinks(json: string | null | undefined): SocialLinks {
   if (!json) return {};
@@ -603,6 +655,276 @@ companiesRoutes.delete('/:id/follows/:followedCompanyId', requireAuth, async (c)
   }
 
   return c.json({ ok: true });
+});
+
+companiesRoutes.post('/claim-verify', async (c) => {
+  const db = c.get('db');
+  const body = await c.req.json().catch(() => null);
+  const parsed = companyClaimVerifySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Invalid activation link.' },
+      400
+    );
+  }
+
+  const now = Date.now();
+  const tokenHash = await sha256Hex(parsed.data.token);
+  const tokenRows = await db
+    .select()
+    .from(schema.companyClaimTokens)
+    .where(
+      and(
+        eq(schema.companyClaimTokens.tokenHash, tokenHash),
+        isNull(schema.companyClaimTokens.usedAt),
+        gt(schema.companyClaimTokens.expiresAt, now)
+      )
+    )
+    .limit(1);
+
+  const claimRecord = tokenRows[0];
+  if (!claimRecord) {
+    return c.json(
+      {
+        error:
+          'This activation link is invalid, has already been used, or has expired (links are valid for 48 hours).',
+      },
+      400
+    );
+  }
+
+  const compRows = await db
+    .select()
+    .from(schema.companies)
+    .where(eq(schema.companies.id, claimRecord.companyId))
+    .limit(1);
+
+  const company = compRows[0];
+  if (!company) {
+    return c.json({ error: 'Company page not found.' }, 404);
+  }
+  if (company.isClaimed) {
+    return c.json({ error: 'This company page has already been claimed.' }, 400);
+  }
+
+  const domainCheck = canEmailClaimCompany(claimRecord.email, company.website);
+  if (!domainCheck.allowed) {
+    return c.json(
+      { error: domainCheck.reason || 'Email domain does not match this company.' },
+      403
+    );
+  }
+
+  const normalizedEmail = claimRecord.email.trim().toLowerCase();
+  const existingUsers = await db
+    .select()
+    .from(schema.users)
+    .where(eq(schema.users.email, normalizedEmail))
+    .limit(1);
+
+  let userId: string;
+  let isNewUser = false;
+  let assignedPassword: string | null = null;
+
+  if (existingUsers[0]) {
+    const existing = existingUsers[0];
+    if (existing.status !== 'active') {
+      return c.json({ error: 'This account has been suspended or deactivated.' }, 403);
+    }
+    userId = existing.id;
+    if (!existing.emailVerifiedAt) {
+      await db
+        .update(schema.users)
+        .set({ emailVerifiedAt: now, updatedAt: now })
+        .where(eq(schema.users.id, userId));
+    }
+  } else {
+    isNewUser = true;
+    userId = generateId('usr');
+    assignedPassword = generateReadablePassword(16);
+    const passwordHash = await hashPassword(assignedPassword);
+    const displayName = deriveDisplayNameFromEmail(normalizedEmail);
+    const slug = slugify(displayName);
+
+    await db.insert(schema.users).values({
+      id: userId,
+      slug,
+      email: normalizedEmail,
+      passwordHash,
+      emailVerifiedAt: now,
+      name: displayName,
+      headline: '',
+      biography: '',
+      location: '',
+      companyName: company.name,
+      position: '',
+      website: company.website,
+      industry: company.industry,
+      socialLinksJson: '{}',
+      avatarUrl: null,
+      isPublic: 1,
+      allowLevel1Messages: 1,
+      systemRole: 'user',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  const claimOutcome = await claimCompanyPage(db, {
+    companyId: company.id,
+    userId,
+    userEmail: normalizedEmail,
+  });
+
+  if (!claimOutcome.ok) {
+    return c.json({ error: claimOutcome.error }, claimOutcome.status as 400 | 403 | 404);
+  }
+
+  await db
+    .update(schema.companyClaimTokens)
+    .set({ usedAt: now })
+    .where(eq(schema.companyClaimTokens.id, claimRecord.id));
+
+  // Create authenticated session and set cookie
+  const rawSessionToken = generateRandomToken(32);
+  const sessionTokenHash = await sha256Hex(rawSessionToken);
+  const csrfToken = generateRandomToken(24);
+  const ip = c.req.header('CF-Connecting-IP') || '127.0.0.1';
+
+  await db.insert(schema.sessions).values({
+    id: generateId('ses'),
+    userId,
+    sessionTokenHash,
+    csrfToken,
+    ipAddress: ip,
+    userAgent: c.req.header('User-Agent') || '',
+    expiresAt: now + CLAIM_SESSION_TTL_MS,
+    createdAt: now,
+  });
+
+  const isProd = c.env.ENVIRONMENT === 'production';
+  setCookie(c, SESSION_COOKIE_NAME, rawSessionToken, {
+    httpOnly: true,
+    secure: isProd,
+    sameSite: 'Lax',
+    path: '/',
+    maxAge: 30 * 24 * 60 * 60,
+  });
+
+  const authenticatedUser = await buildAuthenticatedUserPayload(db, userId, csrfToken);
+
+  return c.json({
+    ok: true,
+    isNewUser,
+    assignedPassword,
+    user: authenticatedUser,
+    company: {
+      id: company.id,
+      slug: company.slug,
+      name: company.name,
+    },
+  });
+});
+
+companiesRoutes.post('/:id/claim-request', async (c) => {
+  const db = c.get('db');
+  const companyId = c.req.param('id')!;
+  const ip = c.req.header('CF-Connecting-IP') || '127.0.0.1';
+
+  const rate = await checkRateLimit(db, `claim_req:${ip}`, 10, 15 * 60 * 1000);
+  if (!rate.allowed) {
+    return c.json(
+      { error: 'Too many claim requests. Please wait a few minutes and try again.' },
+      429
+    );
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = companyClaimRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Please enter a valid corporate email address.' },
+      400
+    );
+  }
+
+  const normalizedEmail = parsed.data.email.trim().toLowerCase();
+  const compRows = await db
+    .select()
+    .from(schema.companies)
+    .where(eq(schema.companies.id, companyId))
+    .limit(1);
+
+  const company = compRows[0];
+  if (!company) {
+    return c.json({ error: 'Company page not found.' }, 404);
+  }
+  if (company.isClaimed) {
+    return c.json({ error: 'This company page has already been claimed.' }, 400);
+  }
+
+  const domainCheck = canEmailClaimCompany(normalizedEmail, company.website);
+  if (!domainCheck.allowed) {
+    return c.json(
+      { error: domainCheck.reason || 'Email domain does not match this company.' },
+      403
+    );
+  }
+
+  const now = Date.now();
+  const rawToken = generateRandomToken(32);
+  const tokenHash = await sha256Hex(rawToken);
+  const expiresAt = now + CLAIM_TOKEN_TTL_MS;
+
+  await db.insert(schema.companyClaimTokens).values({
+    id: generateId('cclm'),
+    companyId: company.id,
+    email: normalizedEmail,
+    tokenHash,
+    expiresAt,
+    createdAt: now,
+  });
+
+  const appUrl = (c.env.APP_URL || 'https://keylenta.com').replace(/\/$/, '');
+  const claimUrl = `${appUrl}/claim?token=${encodeURIComponent(rawToken)}`;
+
+  await sendTransactionalEmail(c.env, {
+    to: normalizedEmail,
+    subject: `Claim ${company.name} on Keylenta`,
+    text: [
+      `Hello,`,
+      ``,
+      `Click the link below to activate your Keylenta account and claim the company page for ${company.name}:`,
+      claimUrl,
+      ``,
+      `This link is valid for 48 hours and can only be used once.`,
+      `If you did not request this, you can safely ignore this email.`,
+      ``,
+      `— Keylenta`,
+    ].join('\n'),
+    html: `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #E2E8F0; border-radius: 6px; background: #FFFFFF; color: #1F2937;">
+        <div style="background: #243B53; color: #FFFFFF; padding: 16px 20px; border-radius: 6px 6px 0 0;">
+          <div style="font-size: 16px; font-weight: 700;">Claim ${company.name} on Keylenta</div>
+        </div>
+        <div style="padding: 20px; font-size: 14px; line-height: 1.6;">
+          <p style="margin-top: 0;">Click the button below to activate your account and manage the <strong>${company.name}</strong> page on Keylenta.</p>
+          <p style="margin: 20px 0;">
+            <a href="${claimUrl}" style="display: inline-block; background: #243B53; color: #FFFFFF; text-decoration: none; font-size: 13px; font-weight: 600; padding: 10px 18px; border-radius: 4px;">
+              Activate &amp; Claim ${company.name}
+            </a>
+          </p>
+          <p style="font-size: 12px; color: #64748B;">This link is valid for 48 hours and can only be used once. If you did not request this, you can safely ignore this email.</p>
+        </div>
+      </div>
+    `,
+  });
+
+  return c.json({
+    ok: true,
+    message: `Activation link sent to ${normalizedEmail}. The link is valid for 48 hours.`,
+  });
 });
 
 companiesRoutes.post('/:id/claim', requireAuth, async (c) => {

@@ -397,3 +397,19 @@ export const oauthRefreshTokens = sqliteTable('oauth_refresh_tokens', {
   createdAt: integer('created_at').notNull(),
 });
 
+export const companyClaimTokens = sqliteTable(
+  'company_claim_tokens',
+  {
+    id: text('id').primaryKey(),
+    companyId: text('company_id')
+      .notNull()
+      .references(() => companies.id, { onDelete: 'cascade' }),
+    email: text('email').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: integer('expires_at').notNull(),
+    usedAt: integer('used_at'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [index('idx_company_claim_tokens_company').on(table.companyId)]
+);
+
