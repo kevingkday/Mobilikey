@@ -18,3 +18,6 @@ VITE_TURNSTILE_SITE_KEY=""
 GOOGLE_CLIENT_ID=""
 GOOGLE_CLIENT_SECRET=""
 
+# Admin Bulk Import API Token (set in production with: wrangler secret put ADMIN_IMPORT_TOKEN)
+ADMIN_IMPORT_TOKEN="b29c1e13c9ceb1c8aae3fdd265dbde6fd42912955fef0b5890b5ebac12f8dab0"
+

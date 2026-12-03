@@ -13,6 +13,7 @@ export interface Env {
   TURNSTILE_SECRET_KEY?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  ADMIN_IMPORT_TOKEN?: string;
 }
 
 export interface SessionUserContext {
@@ -29,6 +30,7 @@ export interface SessionUserContext {
 export type AppVariables = {
   db: DrizzleD1Database<typeof schema>;
   user: SessionUserContext | null;
+  importActor?: string;
 };
 
 export type AppContext = {

@@ -3,9 +3,10 @@ import { getCookie } from 'hono/cookie';
 import { eq, and, gt } from 'drizzle-orm';
 import type { AppContext } from '../env';
 import { sessions, users } from '../db/schema';
-import { sha256Hex } from '../services/auth.service';
+import { sha256Hex, timingSafeEqualStr } from '../services/auth.service';
 
 export const SESSION_COOKIE_NAME = 'keylenta_session';
+export const SYSTEM_IMPORT_ACTOR = 'api-import';
 
 export async function sessionMiddleware(c: Context<AppContext>, next: Next) {
   c.set('user', null);
@@ -76,5 +77,37 @@ export async function requireAdmin(c: Context<AppContext>, next: Next) {
     return c.json({ error: 'Administrator privileges required' }, 403);
   }
   return next();
+}
+
+async function verifyBearerTokenConstantTime(
+  providedToken: string,
+  expectedToken: string | undefined
+): Promise<boolean> {
+  if (!expectedToken || !providedToken) {
+    return false;
+  }
+  const [providedHash, expectedHash] = await Promise.all([
+    sha256Hex(providedToken),
+    sha256Hex(expectedToken),
+  ]);
+  return timingSafeEqualStr(providedHash, expectedHash);
+}
+
+/**
+ * Auth middleware scoped strictly to the two admin bulk import endpoints.
+ * Accepts `Authorization: Bearer <ADMIN_IMPORT_TOKEN>` (constant-time compare)
+ * and sets `importActor = "api-import"`, otherwise falls back to `requireAdmin`.
+ */
+export async function requireAdminOrImportToken(c: Context<AppContext>, next: Next) {
+  const authHeader = c.req.header('Authorization') || '';
+  const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+  const providedToken = bearerMatch ? bearerMatch[1].trim() : '';
+
+  if (await verifyBearerTokenConstantTime(providedToken, c.env.ADMIN_IMPORT_TOKEN)) {
+    c.set('importActor', SYSTEM_IMPORT_ACTOR);
+    return next();
+  }
+
+  return requireAdmin(c, next);
 }
 

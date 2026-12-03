@@ -1,8 +1,12 @@
 import { Hono } from 'hono';
 import { asc, desc, eq } from 'drizzle-orm';
-import type { AppContext } from '../env';
+import type { AppContext, AppVariables } from '../env';
 import * as schema from '../db/schema';
-import { requireAdmin } from '../middleware/auth';
+import {
+  requireAdmin,
+  requireAdminOrImportToken,
+  SYSTEM_IMPORT_ACTOR,
+} from '../middleware/auth';
 import { generateId, slugify } from '../services/auth.service';
 import {
   bulkImportCompaniesBodySchema,
@@ -15,6 +19,156 @@ import {
 import { bulkImportCompaniesWithUpdates } from '../services/company-import.service';
 
 export const adminRoutes = new Hono<AppContext>();
+
+async function ensureSystemImportActor(db: AppVariables['db']): Promise<string> {
+  const now = Date.now();
+  await db
+    .insert(schema.users)
+    .values({
+      id: SYSTEM_IMPORT_ACTOR,
+      slug: SYSTEM_IMPORT_ACTOR,
+      email: 'api-import@system.keylenta.internal',
+      passwordHash: 'system_disabled',
+      emailVerifiedAt: now,
+      name: 'API Import',
+      headline: 'Automated system import actor',
+      isPublic: 0,
+      allowLevel1Messages: 0,
+      systemRole: 'admin',
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoNothing();
+  return SYSTEM_IMPORT_ACTOR;
+}
+
+// Only the two bulk import endpoints accept ADMIN_IMPORT_TOKEN (Bearer auth).
+// They are registered before the catch-all `requireAdmin` middleware so no other admin route accepts the token.
+adminRoutes.post('/company-follows/import', requireAdminOrImportToken, async (c) => {
+  const db = c.get('db');
+  const isApiImport = c.get('importActor') === SYSTEM_IMPORT_ACTOR;
+  const adminUser = c.get('user');
+  const actor = isApiImport ? SYSTEM_IMPORT_ACTOR : adminUser!.id;
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkImportCompanyFollowsBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Invalid bulk import JSON payload' },
+      400
+    );
+  }
+
+  const queryDryRun = c.req.query('dry_run') === 'true';
+  const items = Array.isArray(parsed.data) ? parsed.data : parsed.data.items;
+  const bodyDryRun = Array.isArray(parsed.data) ? false : Boolean(parsed.data.dry_run);
+  const dryRun = queryDryRun || bodyDryRun;
+
+  if (isApiImport && !dryRun) {
+    await ensureSystemImportActor(db);
+  }
+
+  const summary = await bulkImportCompanyFollows(db, items, { dryRun });
+
+  console.log(
+    JSON.stringify({
+      event: 'admin_company_follows_import',
+      actor,
+      dryRun,
+      created: summary.created.length,
+      skipped: summary.skipped.length,
+      placeholdersCreated: summary.placeholdersCreated.length,
+      notMatched: summary.notMatched.length,
+    })
+  );
+
+  if (!dryRun) {
+    await db.insert(schema.auditLogs).values({
+      id: generateId('aud'),
+      actorUserId: actor,
+      action: 'admin_company_follows_import',
+      targetType: 'company_follow',
+      targetId: 'bulk',
+      metadataJson: JSON.stringify({
+        actor,
+        created: summary.created.length,
+        skipped: summary.skipped.length,
+        placeholdersCreated: summary.placeholdersCreated.length,
+        notMatched: summary.notMatched.length,
+      }),
+      ipAddress: c.req.header('CF-Connecting-IP') || null,
+      createdAt: Date.now(),
+    });
+  }
+
+  return c.json(summary);
+});
+
+adminRoutes.post('/companies/import', requireAdminOrImportToken, async (c) => {
+  const db = c.get('db');
+  const isApiImport = c.get('importActor') === SYSTEM_IMPORT_ACTOR;
+  const adminUser = c.get('user');
+  const actor = isApiImport ? SYSTEM_IMPORT_ACTOR : adminUser!.id;
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = bulkImportCompaniesBodySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json(
+      { error: parsed.error.issues[0]?.message || 'Invalid bulk import JSON payload' },
+      400
+    );
+  }
+
+  const queryDryRun = c.req.query('dry_run') === 'true';
+  const items = Array.isArray(parsed.data) ? parsed.data : parsed.data.items;
+  const bodyDryRun = Array.isArray(parsed.data) ? false : Boolean(parsed.data.dry_run);
+  const dryRun = queryDryRun || bodyDryRun;
+
+  if (isApiImport && !dryRun) {
+    await ensureSystemImportActor(db);
+  }
+
+  const summary = await bulkImportCompaniesWithUpdates(db, items, {
+    adminUserId: actor,
+    dryRun,
+  });
+
+  console.log(
+    JSON.stringify({
+      event: 'admin_companies_import',
+      actor,
+      dryRun,
+      companiesCreated: summary.companiesCreated,
+      companiesMatched: summary.companiesMatched,
+      updatesCreated: summary.updatesCreated,
+      updatesSkipped: summary.updatesSkipped,
+      errorCount: summary.errors.length,
+    })
+  );
+
+  if (!dryRun) {
+    await db.insert(schema.auditLogs).values({
+      id: generateId('aud'),
+      actorUserId: actor,
+      action: 'admin_companies_import',
+      targetType: 'company',
+      targetId: 'bulk',
+      metadataJson: JSON.stringify({
+        actor,
+        companiesCreated: summary.companiesCreated,
+        companiesMatched: summary.companiesMatched,
+        updatesCreated: summary.updatesCreated,
+        updatesSkipped: summary.updatesSkipped,
+        errorCount: summary.errors.length,
+      }),
+      ipAddress: c.req.header('CF-Connecting-IP') || null,
+      createdAt: Date.now(),
+    });
+  }
+
+  return c.json(summary);
+});
 
 adminRoutes.use('*', requireAdmin);
 
@@ -414,50 +568,6 @@ adminRoutes.patch('/categories/:id', async (c) => {
   });
 
   return c.json({ ok: true });
-});
-
-adminRoutes.post('/company-follows/import', async (c) => {
-  const db = c.get('db');
-  const body = await c.req.json().catch(() => null);
-  const parsed = bulkImportCompanyFollowsBodySchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json(
-      { error: parsed.error.issues[0]?.message || 'Invalid bulk import JSON payload' },
-      400
-    );
-  }
-
-  const queryDryRun = c.req.query('dry_run') === 'true';
-  const items = Array.isArray(parsed.data) ? parsed.data : parsed.data.items;
-  const bodyDryRun = Array.isArray(parsed.data) ? false : Boolean(parsed.data.dry_run);
-  const dryRun = queryDryRun || bodyDryRun;
-
-  const summary = await bulkImportCompanyFollows(db, items, { dryRun });
-  return c.json(summary);
-});
-
-adminRoutes.post('/companies/import', async (c) => {
-  const db = c.get('db');
-  const adminUser = c.get('user')!;
-  const body = await c.req.json().catch(() => null);
-  const parsed = bulkImportCompaniesBodySchema.safeParse(body);
-  if (!parsed.success) {
-    return c.json(
-      { error: parsed.error.issues[0]?.message || 'Invalid bulk import JSON payload' },
-      400
-    );
-  }
-
-  const queryDryRun = c.req.query('dry_run') === 'true';
-  const items = Array.isArray(parsed.data) ? parsed.data : parsed.data.items;
-  const bodyDryRun = Array.isArray(parsed.data) ? false : Boolean(parsed.data.dry_run);
-  const dryRun = queryDryRun || bodyDryRun;
-
-  const summary = await bulkImportCompaniesWithUpdates(db, items, {
-    adminUserId: adminUser.id,
-    dryRun,
-  });
-  return c.json(summary);
 });
 
 adminRoutes.post('/companies/:id/assign-owner', async (c) => {
