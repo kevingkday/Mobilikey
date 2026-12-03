@@ -4,6 +4,7 @@ import app from '../src/server/index';
 import { createTestDb } from './test-db-helper';
 import * as schema from '../src/server/db/schema';
 import type { Env } from '../src/server/env';
+import { sendTransactionalEmail } from '../src/server/services/email.service';
 
 describe('Company Claim-by-Email Activation Flow (48-hour link)', () => {
   let env: Env;
@@ -279,5 +280,48 @@ describe('Company Claim-by-Email Activation Flow (48-hour link)', () => {
       env
     );
     expect(loginRes.status).toBe(200);
+  });
+
+  it('delivers transactional emails via SendGrid v3 API when EMAIL_PROVIDER is sendgrid', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(null, { status: 202 }));
+
+    try {
+      const result = await sendTransactionalEmail(
+        {
+          EMAIL_PROVIDER: 'sendgrid',
+          EMAIL_FROM: 'notifications@keylenta.com',
+          EMAIL_API_KEY: 'sg-test-placeholder-key',
+        },
+        {
+          to: 'jane@acmerobotics.ca',
+          subject: 'Claim Acme Robotics on Keylenta',
+          text: 'Plain text body',
+          html: '<p>HTML body</p>',
+        }
+      );
+
+      expect(result).toEqual({
+        delivered: true,
+        provider: 'sendgrid',
+        to: 'jane@acmerobotics.ca',
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(url).toBe('https://api.sendgrid.com/v3/mail/send');
+      expect((init?.headers as Record<string, string>).Authorization).toBe(
+        'Bearer sg-test-placeholder-key'
+      );
+      const parsedBody = JSON.parse(String(init?.body));
+      expect(parsedBody.personalizations).toEqual([{ to: [{ email: 'jane@acmerobotics.ca' }] }]);
+      expect(parsedBody.from).toEqual({ email: 'notifications@keylenta.com', name: 'Keylenta' });
+      expect(parsedBody.content).toEqual([
+        { type: 'text/plain', value: 'Plain text body' },
+        { type: 'text/html', value: '<p>HTML body</p>' },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

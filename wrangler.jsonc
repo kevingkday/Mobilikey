@@ -20,7 +20,7 @@
   "vars": {
     "ENVIRONMENT": "production",
     "APP_URL": "https://keylenta.com",
-    "EMAIL_PROVIDER": "console",
+    "EMAIL_PROVIDER": "sendgrid",
     "EMAIL_FROM": "notifications@keylenta.com"
   }
 }

@@ -138,6 +138,49 @@ export async function sendTransactionalEmail(
     }
   }
 
+  if (provider === 'sendgrid' && env.EMAIL_API_KEY) {
+    try {
+      const fromMatch = from.match(/^\s*(.+?)\s*<([^>]+)>\s*$/);
+      const fromObj = fromMatch
+        ? { name: fromMatch[1].replace(/^["']|["']$/g, '').trim(), email: fromMatch[2].trim() }
+        : { email: from.trim(), name: 'Keylenta' };
+
+      const content: Array<{ type: string; value: string }> = [
+        { type: 'text/plain', value: payload.text },
+      ];
+      if (payload.html) {
+        content.push({ type: 'text/html', value: payload.html });
+      }
+
+      const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${env.EMAIL_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: payload.to }] }],
+          from: fromObj,
+          subject: payload.subject,
+          content,
+        }),
+      });
+      if (!res.ok) {
+        console.error(
+          JSON.stringify({
+            event: 'email_send_failed',
+            provider: 'sendgrid',
+            status: res.status,
+            to: payload.to,
+          })
+        );
+      }
+      return { delivered: res.ok, provider: 'sendgrid', to: payload.to };
+    } catch {
+      return { delivered: false, provider: 'sendgrid', to: payload.to };
+    }
+  }
+
   // Default / local development safe console logger
   if (env.ENVIRONMENT === 'development') {
     console.info(
