@@ -12,6 +12,12 @@ import { notificationsRoutes } from './routes/notifications.routes';
 import { adminRoutes } from './routes/admin.routes';
 import { mcpRoutes } from './routes/mcp.routes';
 import { oauthDiscoveryRoutes, oauthRoutes } from './routes/oauth.routes';
+import {
+  getBaseUrl,
+  injectSeoMetaIntoHtml,
+  resolvePageSeoMeta,
+  seoRoutes,
+} from './routes/seo.routes';
 
 const app = new Hono<AppContext>();
 
@@ -32,6 +38,11 @@ app.use('/oauth/*', async (c, next) => {
 });
 
 app.use('/.well-known/*', async (c, next) => {
+  c.set('db', createDb(c.env.DB));
+  return next();
+});
+
+app.use('/sitemap.xml', async (c, next) => {
   c.set('db', createDb(c.env.DB));
   return next();
 });
@@ -59,16 +70,36 @@ app.route('/api/admin', adminRoutes);
 app.route('/mcp', mcpRoutes);
 app.route('/.well-known', oauthDiscoveryRoutes);
 app.route('/oauth', oauthRoutes);
+app.route('/', seoRoutes);
 
 // Fallback for unknown API routes
 app.all('/api/*', (c) => {
   return c.json({ error: 'API endpoint not found' }, 404);
 });
 
-// Serve static SPA assets when deployed to Cloudflare Workers
+// Serve static SPA assets when deployed to Cloudflare Workers, injecting per-route SEO metadata
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
+    const assetResponse = await c.env.ASSETS.fetch(c.req.raw);
+    const contentType = assetResponse.headers.get('content-type') || '';
+    if (c.req.method === 'GET' && contentType.includes('text/html')) {
+      const html = await assetResponse.text();
+      const pathname = new URL(c.req.url).pathname;
+      const meta = await resolvePageSeoMeta(
+        createDb(c.env.DB),
+        pathname,
+        getBaseUrl(c.env.APP_URL)
+      );
+      const rewrittenHtml = injectSeoMetaIntoHtml(html, meta);
+      const headers = new Headers(assetResponse.headers);
+      headers.delete('content-length');
+      return new Response(rewrittenHtml, {
+        status: assetResponse.status,
+        statusText: assetResponse.statusText,
+        headers,
+      });
+    }
+    return assetResponse;
   }
   return c.text('Keylenta Worker API is running.', 200);
 });

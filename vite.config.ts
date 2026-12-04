@@ -44,10 +44,17 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/mcp$/, /^\/oauth\//, /^\/\.well-known\//],
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/mcp$/,
+          /^\/oauth\//,
+          /^\/\.well-known\//,
+          /^\/sitemap\.xml$/,
+          /^\/robots\.txt$/,
+        ],
         runtimeCaching: [
           {
-            urlPattern: /^\/(api|mcp|oauth|\.well-known)(\/.*)?$/i,
+            urlPattern: /^\/(api|mcp|oauth|\.well-known|sitemap\.xml|robots\.txt)(\/.*)?$/i,
             handler: 'NetworkOnly',
           },
         ],

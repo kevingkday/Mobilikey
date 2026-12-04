@@ -1,5 +1,5 @@
-import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './lib/auth-context';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage, SignUpPage, ForgotPasswordPage } from './pages/auth/AuthPages';
@@ -42,10 +42,34 @@ function HomeRoute() {
   return user ? <Navigate to="/feed" replace /> : <LandingPage />;
 }
 
+function RouteMetaSync() {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const normalizedPath = pathname === '/' ? '/' : pathname.replace(/\/+$/, '');
+    const canonicalHref = `${window.location.origin}${normalizedPath}`;
+    let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.rel = 'canonical';
+      document.head.appendChild(canonical);
+    }
+    canonical.href = canonicalHref;
+
+    const ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (ogUrl) {
+      ogUrl.content = canonicalHref;
+    }
+  }, [pathname]);
+
+  return null;
+}
+
 export function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <RouteMetaSync />
         <Routes>
           {/* Public & Hybrid Routes */}
           <Route path="/" element={<HomeRoute />} />
